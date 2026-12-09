@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blind Voice Navigator</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background-color: #111111;
+      color: #ffffff;
+      margin: 0;
+      padding: 20px;
+      font-size: 20px;
+    }
+    h1 {
+      font-size: 28px;
+      margin-bottom: 20px;
+    }
+    label {
+      display: block;
+      margin-top: 16px;
+      margin-bottom: 8px;
+      font-weight: bold;
+    }
+    input {
+      width: 100%;
+      padding: 16px;
+      font-size: 20px;
+      border-radius: 8px;
+      border: 2px solid #ffffff;
+      box-sizing: border-box;
+    }
+    .locked-box {
+      background-color: #222222;
+      color: #dddddd;
+      padding: 16px;
+      border-radius: 8px;
+      border: 1px solid #666666;
+    }
+    button {
+      width: 100%;
+      padding: 18px;
+      margin-top: 16px;
+      font-size: 22px;
+      font-weight: bold;
+      border-radius: 10px;
+      border: none;
+      cursor: pointer;
+    }
+    .btn-save {
+      background-color: #00b894;
+      color: #000000;
+    }
+    .btn-list {
+      background-color: #0984e3;
+      color: #ffffff;
+    }
+    .btn-start {
+      background-color: #fdcb6e;
+      color: #000000;
+    }
+    .btn-stop {
+      background-color: #d63031;
+      color: #ffffff;
+    }
+    .btn-back {
+      background-color: #444444;
+      color: #ffffff;
+    }
+    .place-item {
+      width: 100%;
+      text-align: left;
+      background-color: #262626;
+      color: #ffffff;
+      border: 2px solid #888888;
+      padding: 16px;
+      margin-top: 12px;
+      border-radius: 8px;
+      font-size: 20px;
+    }
+    .status-box {
+      background-color: #1e272e;
+      border: 2px solid #00a8ff;
+      padding: 16px;
+      margin-top: 16px;
+      border-radius: 8px;
+    }
+    .hidden {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="saveScreen">
+    <h1>Voice Navigator</h1>
+
+    <label for="placeName">Enter your place name</label>
+    <input
+      id="placeName"
+      type="text"
+      placeholder="Example: Home or Shop"
+      aria-label="Enter your place name"
+    />
+
+    <label for="currentLocDisplay">Current location (locked)</label>
+    <div
+      id="currentLocDisplay"
+      class="locked-box"
+      tabindex="0"
+      aria-readonly="true"
+      aria-label="Current location, locked, cannot be changed"
+    >
+      Fetching current GPS location...
+    </div>
+
+    <button
+      id="saveBtn"
+      class="btn-save"
+      type="button"
+      aria-label="Save place"
+    >
+      Save Place
+    </button>
+
+    <button
+      id="openListBtn"
+      class="btn-list"
+      type="button"
+      aria-label="Saved places list"
+    >
+      Saved Places List
+    </button>
+  </div>
+
+  <div id="listScreen" class="hidden">
+    <h1>Saved Places</h1>
+
+    <div id="placesContainer" role="list" aria-label="Saved places"></div>
+
+    <div id="selectedBox" class="hidden">
+      <p id="selectedText" tabindex="0"></p>
+      <button
+        id="startNavBtn"
+        class="btn-start"
+        type="button"
+        aria-label="Start navigation"
+      >
+        Start Navigation
+      </button>
+    </div>
+
+    <div id="navStatusBox" class="status-box hidden">
+      <p id="navStatusText" tabindex="0">Waiting for route...</p>
+      <button
+        id="stopNavBtn"
+        class="btn-stop"
+        type="button"
+        aria-label="Stop navigation"
+      >
+        Stop Navigation
+      </button>
+    </div>
+
+    <button
+      id="backToSaveBtn"
+      class="btn-back"
+      type="button"
+      aria-label="Back to save place screen"
+    >
+      Back
+    </button>
+  </div>
+
+  <script>
+    let latestCoords = null;
+    let selectedPlace = null;
+    let routeSteps = [];
+    let isNavigating = false;
+    let lastSpokenBucket = null;
+
+    const placeNameInput = document.getElementById("placeName");
+    const currentLocDisplay = document.getElementById("currentLocDisplay");
+    const saveScreen = document.getElementById("saveScreen");
+    const listScreen = document.getElementById("listScreen");
+    const placesContainer = document.getElementById("placesContainer");
+    const selectedBox = document.getElementById("selectedBox");
+    const selectedText = document.getElementById("selectedText");
+    const startNavBtn = document.getElementById("startNavBtn");
+    const navStatusBox = document.getElementById("navStatusBox");
+    const navStatusText = document.getElementById("navStatusText");
+
+    function speak(message) {
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(message);
+        utterance.lang = "en-IN";
+        window.speechSynthesis.speak(utterance);
+      }
+    }
+
+    function distanceMetersBetween(a, b) {
+      const R = 6371000;
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      const dLat = toRad(b.lat - a.lat);
+      const dLng = toRad(b.lng - a.lng);
+      const lat1 = toRad(a.lat);
+      const lat2 = toRad(b.lat);
+
+      const x =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+      const c = 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+      return Math.round(R * c);
+    }
+
+    function getCurrentTurnInstruction(currentPos, steps, destPlace) {
+      if (!steps || steps.length === 0) return "go straight";
+
+      let nearestStep = null;
+      let minDist = Infinity;
+
+      for (const step of steps) {
+        if (!step.location) continue;
+        const d = distanceMetersBetween(currentPos, step.location);
+        if (d < minDist) {
+          minDist = d;
+          nearestStep = step;
+        }
+      }
+
+      const distToDest = distanceMetersBetween(currentPos, destPlace);
+      if (distToDest <= 50) {
+        return `your ${destPlace.name}`;
+      }
+      return nearestStep ? nearestStep.instruction : "go straight";
+    }
+
+    function updateNavigationVoice() {
+      if (!isNavigating || !selectedPlace || !latestCoords) return;
+
+      const remaining = distanceMetersBetween(latestCoords, selectedPlace);
+
+      if (remaining <= 15) {
+        const arrivalMsg = `0 meters, your ${selectedPlace.name}. You have arrived.`;
+        navStatusText.textContent = arrivalMsg;
+        speak(arrivalMsg);
+        isNavigating = false;
+        lastSpokenBucket = null;
+        return;
+      }
+
+      const bucket = Math.max(50, Math.round(remaining / 50) * 50);
+
+      if (bucket !== lastSpokenBucket) {
+        lastSpokenBucket = bucket;
+        const nextAction = getCurrentTurnInstruction(latestCoords, routeSteps, selectedPlace);
+        const msg = `${bucket} meters, ${nextAction}`;
+        navStatusText.textContent = `${msg} (Actual distance: ${remaining}m)`;
+        speak(msg);
+      }
+    }
+
+    if ("geolocation" in navigator) {
+      navigator.geolocation.watchPosition(
+        (pos) => {
+          latestCoords = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: Math.round(pos.coords.accuracy)
+          };
+          currentLocDisplay.textContent =
+            `Lat: ${latestCoords.lat.toFixed(6)}, Lng: ${latestCoords.lng.toFixed(6)} (±${latestCoords.accuracy}m)`;
+
+          if (isNavigating) {
+            updateNavigationVoice();
+          }
+        },
+        () => {
+          currentLocDisplay.textContent = "Location permission needed or GPS off";
+          speak("Please enable GPS location");
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 1000,
+          timeout: 10000
+        }
+      );
+    } else {
+      currentLocDisplay.textContent = "GPS not supported on this device";
+    }
+
+    function getSavedPlaces() {
+      return JSON.parse(localStorage.getItem("blind_nav_places") || "[]");
+    }
+
+    function savePlaces(list) {
+      localStorage.setItem("blind_nav_places", JSON.stringify(list));
+    }
+
+    document.getElementById("saveBtn").addEventListener("click", () => {
+      const name = placeNameInput.value.trim();
+      if (!name) {
+        speak("Please enter a place name first");
+        placeNameInput.focus();
+        return;
+      }
+      if (!latestCoords) {
+        speak("Current location is not ready yet");
+        return;
+      }
+
+      const places = getSavedPlaces();
+      places.push({
+        id: Date.now(),
+        name: name,
+        lat: latestCoords.lat,
+        lng: latestCoords.lng
+      });
+      savePlaces(places);
+
+      placeNameInput.value = "";
+      speak(`${name} saved`);
+    });
+
+    function renderPlacesList() {
+      const places = getSavedPlaces();
+      placesContainer.innerHTML = "";
+      selectedPlace = null;
+      selectedBox.classList.add("hidden");
+
+      if (places.length === 0) {
+        placesContainer.innerHTML = "<p tabindex='0'>No saved places yet.</p>";
+        speak("No saved places yet");
+        return;
+      }
+
+      places.forEach((place) => {
+        const btn = document.createElement("button");
+        btn.className = "place-item";
+        btn.type = "button";
+        btn.textContent = place.name;
+        btn.setAttribute("aria-label", `${place.name}, double tap to select`);
+
+        btn.addEventListener("click", () => {
+          selectedPlace = place;
+          selectedText.textContent = `Selected destination: ${place.name}`;
+          startNavBtn.textContent = `Start Navigation to ${place.name}`;
+          startNavBtn.setAttribute("aria-label", `Start navigation to ${place.name}`);
+          selectedBox.classList.remove("hidden");
+          speak(`${place.name} selected. Start button ready.`);
+          startNavBtn.focus();
+        });
+
+        placesContainer.appendChild(btn);
+      });
+    }
+
+    document.getElementById("openListBtn").addEventListener("click", () => {
+      saveScreen.classList.add("hidden");
+      listScreen.classList.remove("hidden");
+      renderPlacesList();
+    });
+
+    document.getElementById("backToSaveBtn").addEventListener("click", () => {
+      listScreen.classList.add("hidden");
+      saveScreen.classList.remove("hidden");
+      speak("Back to save place screen");
+    });
+
+    function formatTurnInstruction(maneuver) {
+      const type = maneuver.type || "";
+      const mod = maneuver.modifier || "";
+
+      if (mod.includes("left")) return "turn left";
+      if (mod.includes("right")) return "turn right";
+      if (type === "arrive") return "arrive";
+      return "go straight";
+    }
+
+    async function fetchRouteSteps(start, end) {
+      const url = `https://router.project-osrm.org/route/v1/foot/${start.lng},${start.lat};${end.lng},${end.lat}?steps=true&geometries=geojson`;
+      const res = await fetch(url);
+      const data = await res.json();
+
+      if (!data.routes || data.routes.length === 0) {
+        throw new Error("No route found");
+      }
+
+      const leg = data.routes[0].legs[0];
+      return leg.steps.map((step) => ({
+        instruction: formatTurnInstruction(step.maneuver || {}),
+        distanceMeters: Math.round(step.distance || 0),
+        location: step.maneuver && step.maneuver.location
+          ? { lat: step.maneuver.location[1], lng: step.maneuver.location[0] }
+          : end
+      }));
+    }
+
+    startNavBtn.addEventListener("click", async () => {
+      if (!selectedPlace) return;
+      if (!latestCoords) {
+        speak("Current location not available yet");
+        return;
+      }
+
+      navStatusBox.classList.remove("hidden");
+      navStatusText.textContent = `Finding route to ${selectedPlace.name}...`;
+      speak(`Finding route to ${selectedPlace.name}`);
+
+      try {
+        routeSteps = await fetchRouteSteps(latestCoords, selectedPlace);
+        isNavigating = true;
+        lastSpokenBucket = null;
+        updateNavigationVoice();
+      } catch (e) {
+        navStatusText.textContent = "Could not fetch route. Check internet.";
+        speak("Could not fetch route. Please check internet connection.");
+      }
+    });
+
+    document.getElementById("stopNavBtn").addEventListener("click", () => {
+      isNavigating = false;
+      lastSpokenBucket = null;
+      routeSteps = [];
+      navStatusBox.classList.add("hidden");
+      speak("Navigation stopped");
+    });
+  </script>
+</body>
+</html>
